@@ -1,0 +1,5 @@
+# Ejecutables compilados (se publican en Releases)
+bin/
+*.exe
+*.test
+*.out

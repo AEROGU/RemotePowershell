@@ -4,8 +4,8 @@ Dos ejecutables sin instalación:
 
 | Archivo | Dónde va | Qué hace |
 |---|---|---|
-| `bin/rps-agent.exe` (o `rps-agent-32bit.exe`) | PC a diagnosticar | Escucha en el puerto TCP 47011 y ejecuta scripts de PowerShell |
-| `bin/rps.exe` | Tu PC | Envía scripts y muestra la salida |
+| `bin/rps-agent.exe` (o `rps-agent-32bit.exe`) | PC a diagnosticar | Escucha en el puerto TCP 47011, ejecuta scripts de PowerShell y transfiere archivos |
+| `bin/rps.exe` | Tu PC | Envía scripts, muestra la salida y sube o descarga archivos |
 
 > Los `.exe` no están en el repositorio: descárgalos de
 > [Releases](https://github.com/AEROGU/RemotePowershell/releases) o compílalos (ver
@@ -14,7 +14,7 @@ Dos ejecutables sin instalación:
 ## Uso responsable
 
 Úsalo solo en equipos que administras o en los que tienes autorización. El agente muestra
-en pantalla cada comando recibido, para que quien esté frente a la PC vea lo que se ejecuta.
+en pantalla cada comando y transferencia, para que quien esté frente a la PC vea lo que se ejecuta.
 
 ## Uso rápido
 
@@ -71,6 +71,29 @@ claves de registro ni reglas instaladas (salvo la regla de firewall si la acepta
 
 Para que Claude diagnostique: dile la IP y el código; ejecutará `rps.exe` por ti.
 
+## Transferir archivos
+
+```powershell
+.\bin\rps.exe -put .\instalador.exe C:\Temp\instalador.exe   # subir un archivo
+.\bin\rps.exe -put .\drivers C:\Temp\drivers                # subir una carpeta completa
+.\bin\rps.exe -get C:\Windows\Minidump .\dumps              # descargar una carpeta
+.\bin\rps.exe -get C:\Windows\WindowsUpdate.log            # descargar a la carpeta actual
+```
+
+- La ruta remota debe ser **absoluta**. Las carpetas de destino se crean si no existen.
+- El destino es la ruta final. Si termina en `\` o `/`, o si copias un archivo a una carpeta que ya
+  existe, se guarda dentro con su nombre original. Una carpeta copiada sobre otra se combina con ella.
+- No se reemplaza ningún archivo existente salvo con `-force`. Al copiar una carpeta sin `-force`,
+  la copia se detiene en el primer archivo que ya exista (los anteriores quedan copiados).
+- Cada archivo se escribe en un temporal y se renombra al completarse: un corte no deja archivos a
+  medias ni daña el anterior.
+- Al copiar una carpeta, lo que no se puede leer (en uso, sin permiso, sector dañado) y los enlaces
+  se omiten y se listan; en ese caso el código de salida es `1`.
+- Se conserva la fecha de modificación, pero no los permisos ni los atributos.
+- No hay límite de tamaño ni de tiempo total; se corta tras 2 minutos sin avanzar (`-timeout` no aplica).
+- Hace falta un agente actualizado: `-ping` avisa si el remoto es antiguo. El de 32 bits es
+  bastante más lento (cifra sin aceleración por hardware).
+
 ## Opciones del agente
 
 | Opción | Por defecto | Descripción |
@@ -85,7 +108,7 @@ Para que Claude diagnostique: dile la IP y el código; ejecutará `rps.exe` por 
 | `-quiet` | no | no mostrar los comandos recibidos en la ventana |
 | `-ps ruta` | automático | `powershell.exe`/`pwsh.exe` a usar (archivo o carpeta) |
 
-Cliente: `-timeout N` por comando, `-port`, `-f archivo.ps1`, `-ping`.
+Cliente: `-timeout N` por comando, `-port`, `-f archivo.ps1`, `-ping`, `-put`, `-get`, `-force`.
 
 ## Seguridad
 
@@ -94,8 +117,8 @@ Cliente: `-timeout N` por comando, `-port`, `-f archivo.ps1`, `-ping`.
   sesión TLS, así que un equipo intermedio en la LAN no puede leer, suplantar ni reenviar nada.
   El código tiene 100 bits aleatorios y cambia en cada ejecución.
 - Solo acepta IPs de redes privadas; tras 10 códigos incorrectos el agente se cierra.
-- Cada comando recibido se muestra con su hora en la ventana del agente.
-- Quien tenga el código ejecuta comandos con los permisos del agente (administrador):
+- Cada comando y cada transferencia se muestran con su hora en la ventana del agente.
+- Quien tenga el código ejecuta comandos y lee o escribe archivos con los permisos del agente (administrador):
   no lo compartas y cierra el agente al terminar.
 
 ## Firewall (si no conecta)

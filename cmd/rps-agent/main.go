@@ -17,6 +17,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"math"
 	"math/big"
 	"net"
 	"os"
@@ -29,6 +30,7 @@ import (
 	"time"
 
 	"github.com/AEROGU/RemotePowershell/internal/proto"
+	"github.com/AEROGU/RemotePowershell/internal/xfer"
 )
 
 var (
@@ -175,7 +177,9 @@ func handle(raw net.Conn, cfg *tls.Config, code string, allowed []*net.IPNet) {
 	}
 	cs := conn.ConnectionState()
 
-	br := bufio.NewReader(io.LimitReader(conn, proto.MaxRequest))
+	xc := &xfer.Conn{Conn: conn}
+	limit := &io.LimitedReader{R: xc, N: proto.MaxRequest}
+	br := bufio.NewReader(limit)
 	line, err := br.ReadBytes('\n')
 	if err != nil {
 		return
@@ -198,6 +202,11 @@ func handle(raw net.Conn, cfg *tls.Config, code string, allowed []*net.IPNet) {
 		return
 	}
 
+	if req.Op != "" && req.Op != proto.OpPut && req.Op != proto.OpGet {
+		enc.Encode(proto.Hello{Error: "operación no admitida por este agente: " + req.Op, Version: proto.Version})
+		return
+	}
+
 	sp, _ := proto.Proof(cs, code, "server")
 	if err := enc.Encode(proto.Hello{
 		Proof: sp, Host: hostname, User: username, Admin: isAdmin, Version: proto.Version, Env: agentEnv,
@@ -205,6 +214,13 @@ func handle(raw net.Conn, cfg *tls.Config, code string, allowed []*net.IPNet) {
 		return
 	}
 	lastUsed.Store(time.Now().UnixNano())
+
+	if req.Op != "" {
+		raw.SetDeadline(time.Time{})
+		limit.N = math.MaxInt64 // ya autenticado: el límite era solo para la petición
+		transfer(xc, br, enc, req, hostOnly(remote))
+		return
+	}
 
 	if strings.TrimSpace(req.Cmd) == "" { // ping
 		return

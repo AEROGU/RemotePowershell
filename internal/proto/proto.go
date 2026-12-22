@@ -18,10 +18,20 @@ import (
 )
 
 const (
-	Version     = 1
+	Version     = 2
 	DefaultPort = 47011
 	ekmLabel    = "EXPORTER-rps-auth"
 	MaxRequest  = 4 << 20 // 4 MiB por petición
+
+	// VersionFiles es la primera versión que admite OpPut y OpGet. Un agente
+	// anterior ignora Op y responde como a un ping.
+	VersionFiles = 2
+)
+
+// Operaciones de Request.Op; vacío = ejecutar Cmd (o ping).
+const (
+	OpPut = "put" // tras el Hello, el cliente envía con xfer.Send y el agente responde xfer.Result
+	OpGet = "get" // tras el Hello, el agente envía con xfer.Send
 )
 
 // Request es lo primero que envía el cliente (una línea JSON).
@@ -30,6 +40,9 @@ type Request struct {
 	Proof      string `json:"proof"`
 	Cmd        string `json:"cmd"`     // script de PowerShell; vacío = solo ping
 	TimeoutSec int    `json:"timeout"` // 0 = valor por defecto del agente
+	Op         string `json:"op,omitempty"`
+	Path       string `json:"path,omitempty"`  // ruta absoluta en el equipo remoto (OpPut, OpGet)
+	Force      bool   `json:"force,omitempty"` // OpPut: reemplazar archivos existentes
 }
 
 // Hello es la primera respuesta del agente.

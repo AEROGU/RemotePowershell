@@ -32,6 +32,20 @@ EOF
 - Los errores aparecen como `ERROR: mensaje` + `línea N:`.
 - Prefiere salidas compactas (`Select-Object`, `Format-Table -AutoSize`, `-First N`).
 
+## Transferir archivos
+
+```bash
+RPS_HOST=<ip> RPS_CODE=<código> ./bin/rps.exe -put ./drivers 'C:\Temp\drivers'
+RPS_HOST=<ip> RPS_CODE=<código> ./bin/rps.exe -get 'C:\Windows\Minidump' ./dumps
+```
+
+- Sirve para archivos y carpetas completas. La ruta remota debe ser absoluta (entre comillas simples en Bash).
+- El destino es la ruta final; si termina en `/` o `\`, se guarda dentro con su nombre original.
+- Si el archivo ya existe, falla; `-force` lo reemplaza.
+- Código `1` con líneas `omitido:` = copia parcial (archivos en uso, sin permiso o enlaces).
+- Para instalar algo: súbelo a `C:\Temp\rps\`, ejecútalo en modo silencioso con `Start-Process -Wait`
+  y borra después lo que subiste. Lo subido no se borra solo.
+
 ## Reglas
 
 - **Diagnostica primero, cambia después:** antes de modificar algo en la PC remota (borrar,
@@ -40,6 +54,10 @@ EOF
 - **En WinPE** el registro, servicios, drivers y eventos en vivo son los de WinPE. Analiza el
   Windows instalado sin conexión (eventos `.evtx` con `Get-WinEvent -Path`, colmenas con
   `reg load`/`reg unload`, `dism /Image:`). Desmonta siempre lo que montes.
+- **Transferir archivos no requiere confirmación:** sube y descarga lo que la tarea necesite, y
+  reemplaza con `-force` lo que tú mismo subiste. Pregunta solo antes de reemplazar archivos que ya
+  estaban en la PC.
+- Descarga solo lo necesario para el diagnóstico; evita documentos personales y credenciales.
 - No muestres el código de acceso en reportes.
 - Al terminar, recuerda al usuario cerrar el agente y borrar `rps-agent.exe`
   (en WinPE basta con reiniciar).

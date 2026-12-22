@@ -4,6 +4,8 @@
 //	echo 'Get-Disk' | rps                       (lee el script de stdin)
 //	rps -f diagnostico.ps1                      (lee el script de un archivo)
 //	rps -ping                                   (solo verifica la conexión)
+//	rps -put .\drivers C:\Temp\drivers          (sube un archivo o carpeta)
+//	rps -get C:\Windows\Minidump .\dumps        (descarga un archivo o carpeta)
 //	rps                                         (modo interactivo si stdin es una consola)
 //
 // RPS_HOST, RPS_CODE y RPS_PORT pueden usarse en lugar de -host/-code/-port.
@@ -25,6 +27,7 @@ import (
 	"time"
 
 	"github.com/AEROGU/RemotePowershell/internal/proto"
+	"github.com/AEROGU/RemotePowershell/internal/xfer"
 )
 
 var (
@@ -35,15 +38,22 @@ var (
 	flagFile    = flag.String("f", "", "archivo .ps1 a ejecutar en el equipo remoto")
 	flagPing    = flag.Bool("ping", false, "verificar conexión y mostrar el entorno remoto (ejecútalo primero)")
 	flagJSON    = flag.Bool("json", false, "con -ping: mostrar el entorno en JSON")
+	flagPut     = flag.Bool("put", false, "subir un archivo o carpeta: rps -put <local> <remoto>")
+	flagGet     = flag.Bool("get", false, "descargar un archivo o carpeta: rps -get <remoto> [local]")
+	flagForce   = flag.Bool("force", false, "con -put/-get: reemplazar los archivos que ya existan")
 )
 
 func main() {
 	flag.Usage = func() {
-		fmt.Fprintf(os.Stderr, "Uso: rps [opciones] [comando de PowerShell...]\n\n")
+		fmt.Fprintf(os.Stderr, "Uso: rps [opciones] [comando de PowerShell...]\n     rps [opciones] -put <local> <remoto>\n     rps [opciones] -get <remoto> [local]\n\n")
 		fmt.Fprintf(os.Stderr, "Empieza siempre con  rps -ping : muestra el PowerShell remoto (5.1/7), si es WinPE,\nlos Windows instalados en disco y avisos para adaptar los comandos.\n\nOpciones:\n")
 		flag.PrintDefaults()
 	}
 	flag.Parse()
+	args := flag.Args()
+	if *flagPut || *flagGet {
+		args = trailingFlags(args)
+	}
 
 	if *flagHost == "" || *flagCode == "" {
 		fmt.Fprintln(os.Stderr, "error: faltan -host y/o -code (o las variables RPS_HOST / RPS_CODE)")
@@ -64,6 +74,13 @@ func main() {
 			return
 		}
 		printEnv(h)
+		return
+	}
+
+	if *flagPut || *flagGet {
+		if err := transfer(args); err != nil {
+			fail(err)
+		}
 		return
 	}
 
@@ -105,12 +122,20 @@ type result struct {
 	host, user string
 	admin      bool
 	env        *proto.Env
+	version    int
 	exit       int
 	errMsg     string
 }
 
-func run(script string, out io.Writer) (result, error) {
-	var res result
+// session es una conexión autenticada en ambos sentidos.
+type session struct {
+	conn  *xfer.Conn
+	br    *bufio.Reader
+	hello proto.Hello
+}
+
+// open conecta, envía la petición y comprueba que el agente conoce el código.
+func open(req proto.Request) (_ *session, err error) {
 	addr := net.JoinHostPort(*flagHost, strconv.Itoa(*flagPort))
 	d := &net.Dialer{Timeout: 5 * time.Second}
 	conn, err := tls.DialWithDialer(d, "tcp", addr, &tls.Config{
@@ -120,36 +145,60 @@ func run(script string, out io.Writer) (result, error) {
 		MinVersion:         tls.VersionTLS13,
 	})
 	if err != nil {
-		return res, fmt.Errorf("no se pudo conectar a %s: %w", addr, err)
+		return nil, fmt.Errorf("no se pudo conectar a %s: %w", addr, err)
 	}
-	defer conn.Close()
+	defer func() {
+		if err != nil {
+			conn.Close()
+		}
+	}()
 	cs := conn.ConnectionState()
 
-	proof, err := proto.Proof(cs, *flagCode, "client")
+	req.Version = proto.Version
+	if req.Proof, err = proto.Proof(cs, *flagCode, "client"); err != nil {
+		return nil, err
+	}
+	if err := json.NewEncoder(conn).Encode(req); err != nil {
+		return nil, err
+	}
+
+	s := &session{conn: &xfer.Conn{Conn: conn}}
+	s.br = bufio.NewReader(s.conn)
+	if err := s.readJSON(&s.hello); err != nil {
+		return nil, fmt.Errorf("respuesta inválida del agente: %w", err)
+	}
+	if s.hello.Error != "" {
+		return nil, errors.New(s.hello.Error)
+	}
+	if !proto.CheckProof(cs, *flagCode, "server", s.hello.Proof) {
+		return nil, errors.New("el agente no demostró conocer el código: posible suplantación, conexión abortada")
+	}
+	return s, nil
+}
+
+// readJSON lee una línea JSON sin consumir lo que venga después.
+func (s *session) readJSON(v any) error {
+	line, err := s.br.ReadBytes('\n')
+	if err != nil {
+		return err
+	}
+	return json.Unmarshal(line, v)
+}
+
+func run(script string, out io.Writer) (result, error) {
+	var res result
+	s, err := open(proto.Request{Cmd: script, TimeoutSec: *flagTimeout})
 	if err != nil {
 		return res, err
 	}
-	req := proto.Request{Version: proto.Version, Proof: proof, Cmd: script, TimeoutSec: *flagTimeout}
-	if err := json.NewEncoder(conn).Encode(req); err != nil {
-		return res, err
-	}
-
-	dec := json.NewDecoder(bufio.NewReader(conn))
-	var hello proto.Hello
-	if err := dec.Decode(&hello); err != nil {
-		return res, fmt.Errorf("respuesta inválida del agente: %w", err)
-	}
-	if hello.Error != "" {
-		return res, errors.New(hello.Error)
-	}
-	if !proto.CheckProof(cs, *flagCode, "server", hello.Proof) {
-		return res, errors.New("el agente no demostró conocer el código: posible suplantación, conexión abortada")
-	}
-	res.host, res.user, res.admin, res.env = hello.Host, hello.User, hello.Admin, hello.Env
+	defer s.conn.Close()
+	h := s.hello
+	res.host, res.user, res.admin, res.env, res.version = h.Host, h.User, h.Admin, h.Env, h.Version
 	if script == "" {
 		return res, nil
 	}
 
+	dec := json.NewDecoder(s.br)
 	for {
 		var fr proto.Frame
 		if err := dec.Decode(&fr); err != nil {
@@ -192,6 +241,9 @@ func printEnv(h result) {
 	}
 
 	var notes []string
+	if h.version < proto.VersionFiles {
+		notes = append(notes, "Agente antiguo: no admite transferir archivos (-put/-get); actualiza rps-agent.exe en ese equipo.")
+	}
 	if !h.admin {
 		notes = append(notes, "Sin permisos de administrador: varios comandos de diagnóstico fallarán; reabre el agente como administrador.")
 	}
